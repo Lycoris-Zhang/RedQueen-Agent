@@ -1,0 +1,21 @@
+{
+  "name": "redqueen-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RedQueen 飞书智能体：接入实验室中台，按分配的 issue 自主提交 PR",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "start": "node bin/redqueen.js",
+    "dev": "node --watch src/index.js",
+    "doctor": "node scripts/doctor.js",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@larksuiteoapi/node-sdk": "^1.77.0"
+  }
+}

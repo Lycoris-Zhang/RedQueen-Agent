@@ -1,0 +1,5 @@
+# Windows 脚本必须是 CRLF；.ps1 带 BOM（PowerShell 5.1 才能正确读中文）
+*.ps1 text eol=crlf
+*.vbs text eol=crlf
+*.txt text eol=crlf
+* text=auto
