@@ -6,6 +6,12 @@ RedQueen maintains the research portal from Feishu. She checks who owns an issue
 
 [Check a budget](#check-a-budget) · [Quick start](#quick-start) · [Portal integration](./docs/portal-integration.md) · [Windows deployment](./docs/windows-migration.md)
 
+## Why RedQueen?
+
+In *Resident Evil*, the Red Queen runs an underground research facility called the Hive. Our Hive is a Feishu group chat. Things come back from the dead here, too.
+
+> Usually on Monday morning. Usually an issue we closed on Friday.
+
 ## Check a budget
 
 Send `/查询额度` in a direct message to list eligible research units. Use `/查询额度 P-01-01` to check one unit. **You never need to send an API key.**
