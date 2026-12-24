@@ -574,3 +574,30 @@ test('Unlimited budgets stay unlimited, even during manual reconciliation', asyn
   await sync.run({manual:true});
   assert.equal(p.keys[0].max_cost_dollars,null);
 });
+
+test('Minute poll skips the platform when idle and never doubles a concurrent quota increase', async () => {
+  const portal = fakeClain([unit()]);
+  const {sync,p} = await setup([key('k1','unit-P-01-01','f00d',1,0)],[],{clain:portal,intervalMs:14400000});
+  const n = p.calls.length;
+  await sync.pollOrders();
+  assert.equal(p.calls.length,n);
+  portal.ops.push({id:'t',project_id:'u1',op:'quota',status:'open',api_quota:'457.36',current_key_id:'k1'});
+  await Promise.all([sync.pollOrders(),sync.pollOrders()]);
+  assert.equal(portal.done.length,1);
+  assert.equal(p.keys[0].max_cost_dollars,457.36);
+  assert.equal(p.calls.filter(c=>c.path.includes('set-limit')).length,1);
+});
+test('Manual reconciliation and the fast poll share a single writer', async () => {
+  const portal = fakeClain([unit()],[{id:'t',project_id:'u1',op:'quota',status:'open',api_quota:'457.36',current_key_id:'k1'}]);
+  const {sync,p} = await setup([key('k1','unit-P-01-01','f00d',1,0)],[],{clain:portal,intervalMs:14400000});
+  await Promise.all([sync.pollOrders(),sync.run()]);
+  assert.equal(portal.done.length,1);
+  assert.equal(p.calls.filter(c=>c.path.includes('set-limit')).length,1);
+});
+test('Idle polling never applies unrequested changes or decreases', async () => {
+  const portal = fakeClain([unit()],[{id:'t',project_id:'u1',op:'quota',status:'open',api_quota:'2',current_key_id:'k1'}]);
+  const {sync,p} = await setup([key('k1','unit-P-01-01','f00d',500,0)],[],{clain:portal,intervalMs:14400000});
+  await sync.pollOrders();
+  assert.equal(p.keys[0].max_cost_dollars,500);
+  assert.equal(portal.done.length,1);
+});

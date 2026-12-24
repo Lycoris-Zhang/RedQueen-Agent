@@ -144,6 +144,8 @@ export class UnitKeySync {
   #firstTimer = null;
   #retryTimer = null;
   #reportTimer = null;
+  #polling = false;
+  #pollFailed = false;
   #reporting = false;
   #failing = false;
 
@@ -673,9 +675,39 @@ export class UnitKeySync {
     }
   }
 
+  // Poll only the open queue. Re-read it inside the serialized reconciliation
+  // so an overlapping manual or scheduled run cannot replay an old ticket.
+  async pollOrders() {
+    if (!this.enabled || !this.intervalMs || this.#running || this.#polling ||
+        !(this.gr.loggedIn || this.gr.oauthReady)) return null;
+    this.#polling = true;
+    try {
+      const pending = await this.#ops();
+      if (this.#pollFailed) {
+        await this.clain.work?.observe('API 兑换工单查询', null);
+        this.#pollFailed = false;
+      }
+      if (this.#running || !pending.some(op => op.status === 'open' &&
+          (op.op === 'quota' || op.op === 'create'))) return null;
+      this.log?.info('发现待办理 API 兑换工单，提前对账');
+      return await this.tick();
+    } catch (err) {
+      this.log?.warn('API 兑换工单查询失败，下一分钟重试');
+      if (!this.#pollFailed) {
+        await this.clain.work?.observe('API 兑换工单查询', err, {threshold:1});
+        this.#pollFailed = true;
+      }
+      return null;
+    } finally {
+      this.#polling = false;
+    }
+  }
+
   start() {
     if (!this.enabled) return;
-    if (!this.#timer && this.intervalMs) {
+    if (!this.#timer && !this.#firstTimer && this.intervalMs) {
+      this.log?.info('API 兑换工单每分钟检查一次，启动时立即检查');
+      void this.pollOrders().catch(() => this.log?.warn('API 兑换检查异常'));
       const go = async (retry = true) => {
         const result = await this.tick().catch(err => this.log?.warn('API sync: ' + err.message));
         if (!result && retry && this.#firstTimer && this.intervalMs > 300000) {
@@ -694,6 +726,7 @@ export class UnitKeySync {
     }
     if (!this.#reportTimer) {
       this.#reportTimer = setInterval(() => {
+        void this.pollOrders().catch(() => this.log?.warn('API 兑换检查异常'));
         this.reportTick().catch((err) => this.log?.warn(`API 用量日报出错：${err.message}`));
       }, 60_000);
       this.#reportTimer.unref?.();
@@ -720,7 +753,7 @@ export class UnitKeySync {
 
   statusRow() {
     if (!this.enabled) return ['研究单元 key', '未开启（要配中台 MCP）'];
-    if (!this.last) return ['研究单元 key', `还没对过账（每 ${Math.round(this.intervalMs / 60_000)} 分钟一次，/gr 对账 立即对）`];
+    if (!this.last) return ['研究单元 key', `工单每分钟检查，尚未全量对账（每 ${Math.round(this.intervalMs / 60_000)} 分钟一次，/gr 对账 立即对）`];
     const pending = Object.keys(this.#state.units).length;
     return ['研究单元 key', `${this.last.units.length} 个研究单元换过额度${pending ? `，${pending} 个 key 待存进中台` : ''}；上次对账 ${fmtTime(this.last.at)}`];
   }
