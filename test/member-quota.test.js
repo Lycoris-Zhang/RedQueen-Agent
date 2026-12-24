@@ -210,3 +210,34 @@ test('Unit headings identify owners and members without exposing other rosters o
   db.cluster_quota[1].members.shift();
   assert.doesNotMatch(await send('/查询额度 P-01-02'),/Lead/);
 });
+
+test('First private query binds a unique internal human and preserves pinned IDs and legacy keys',async t=>{
+  const {bot,db,feishu,team}=setup(t);
+  const q=bot.memberQuota;
+  team.push({open_id:'ou_new',name:'New Member'});
+  db.person_pick.push({id:'new',user_id:'b',name:'New Member',linked:true});
+  const group=team.map(m=>({member_id:m.open_id,name:m.name,tenant_key:'local',is_agent:false}));
+  let external=true;
+  feishu.request=async (method,path)=>({data:path.endsWith('/members')?{items:group,has_more:false}:{external}});
+  const before=fs.readFileSync(q.file,'utf8');
+  await q.query('ou_new');
+  external=false;
+  group.push({...group[1],member_id:'ou_duplicate'});
+  await q.query('ou_new');
+  group.pop();
+  group[1].is_agent=true;
+  await q.query('ou_new');
+  group[1].is_agent=false;
+  group[1].tenant_key='other';
+  await q.query('ou_new');
+  assert.equal(fs.readFileSync(q.file,'utf8'),before);
+  group[1].tenant_key='local';
+  const replies=await Promise.all([q.query('ou_new'),q.query('ou_new')]);
+  for(const msg of replies) {assert.match(msg,/P-01-03/);assert.doesNotMatch(msg,/P-01-01/);}
+  const after=JSON.parse(fs.readFileSync(q.file));
+  assert.deepEqual(after.people,{ou_user:'a',ou_new:'b'});
+  assert.deepEqual(after.legacy,JSON.parse(before).legacy);
+  group[1].member_id='ou_changed';
+  await q.query('ou_changed');
+  assert.deepEqual(JSON.parse(fs.readFileSync(q.file)).people,after.people);
+});

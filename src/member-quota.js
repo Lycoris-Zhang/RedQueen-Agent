@@ -51,8 +51,55 @@ export class MemberQuota {
     Object.assign(this, { gr, clain, feishu, contacts, file });
   }
 
+  // Bootstrap once from the configured internal roster. Never transfer an existing binding.
+  async bindNewMember(chatId, openId) {
+    if (!/^ou_[a-zA-Z0-9]+$/.test(openId) || !this.feishu.request) return false;
+    const path = '/im/v1/chats/' + encodeURIComponent(chatId);
+    const [info, directory] = await Promise.all([
+      this.feishu.request('GET', path), rows(this.clain, 'person_pick'),
+    ]);
+    if (info?.data?.external !== false) return false;
+    const group = [];
+    let token = '';
+    for (let page = 0; page < 20; page++) {
+      const {data} = await this.feishu.request('GET', path + '/members', {
+        query: {member_id_type:'open_id', page_size:100, page_token:token},
+      });
+      if (!Array.isArray(data?.items)) return false;
+      group.push(...data.items);
+      if (data.has_more === false) break;
+      if (!data.page_token || page === 19) return false;
+      token = data.page_token;
+    }
+    const member = one(group.filter(m => m.member_id === openId));
+    if (!member?.name?.trim() || member.is_agent !== false || !member.tenant_key ||
+        !one(group.filter(m => m.name === member.name))) return false;
+    const person = one(directory.filter(p => p.name === member.name));
+    if (!person?.id || person.linked !== true || !person.user_id ||
+        !one(directory.filter(p => p.user_id === person.user_id)) ||
+        (this.contacts && !this.contacts.canDm(person.name))) return false;
+    // Re-read after network I/O. Keep the write synchronous and atomic across concurrent DMs.
+    const state = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    if (state.chatId !== chatId) return false;
+    if (Object.hasOwn(state.people, openId)) return state.people[openId] === person.user_id;
+    if (Object.values(state.people).includes(person.user_id) ||
+        !group.some(m => m.tenant_key === member.tenant_key && Object.hasOwn(state.people,m.member_id))) return false;
+    state.people[openId] = person.user_id;
+    const tmp = this.file + '.' + process.pid + '.' + Date.now() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), {flag:'wx', mode:0o600});
+    try { fs.renameSync(tmp, this.file); }
+    catch (err) { fs.unlinkSync(tmp); throw err; }
+    return true;
+  }
+
   async query(openId, code = '', { verified, partial, delayMs = 2500 } = {}) {
-    const { chatId, people, legacy } = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    let state = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    if (!state.chatId || !openId) return unbound;
+    if (!Object.hasOwn(state.people, openId)) {
+      if (!await this.bindNewMember(state.chatId, openId)) return unbound;
+      state = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    }
+    const { chatId, people, legacy } = state;
     const userId = Object.hasOwn(people, openId) && people[openId];
     if (!userId || !chatId || Object.values(people).filter(id => id === userId).length !== 1) return unbound;
     // IDs authorize the lookup. Names are only a veto on stale/ambiguous bindings.
