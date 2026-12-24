@@ -67,21 +67,50 @@ export class MemberQuota {
 
     // Match on_unit_roster: owner or a currently linked direct unit member.
     // The MCP token's can_get flag belongs to the operator and is never used here.
-    const [projects, memberships, units] = await Promise.all([
+    const [projects, memberships, units, quotas] = await Promise.all([
       rows(this.clain, 'project', { owner_id: userId }),
       rows(this.clain, 'project_member', { user_id: userId }),
-      rows(this.clain, 'unit_api_key'),
+      rows(this.clain, 'unit_api_key').catch(() => null),
+      rows(this.clain, 'cluster_quota').catch(() => null),
     ]);
     const ids = new Set(projects.filter(p => p.owner_id === userId).map(p => p.id));
     for (const m of memberships) {
       if (m.user_id === userId && m.person_id === person.id && m.linked === true && m.left_on === null) ids.add(m.project_id);
     }
-    const mine = units.filter(u => u.project_id && ids.has(u.project_id) && codePattern.test(u.project_code) &&
-      (!code || u.project_code === code) && one(units.filter(x => x.project_code === u.project_code)))
-      .sort((a,b) => a.project_code.localeCompare(b.project_code));
-    if (!mine.length) return unavailable;
-    const budgets = mine.some(u => u.has_key === true) ? await this.gr.listBudgets() : [];
-    return '研究单元 API 额度（美元）\n\n' + mine.map(u =>
-      u.project_code + '\n' + renderUnit(u, units, budgets, legacy)).join('\n\n');
+    if (!units && !quotas) throw new Error('Quota views unavailable');
+    const all = [...(units || []), ...(quotas || [])];
+    const mine = new Map();
+    for (const u of all) {
+      const {project_id: id, project_code: key} = u;
+      if (!id || !ids.has(id) || !codePattern.test(key) || (code && code !== key)) continue;
+      if (all.some(x => (x.project_id === id) !== (x.project_code === key))) continue;
+      const api = one(units?.filter(x => x.project_id === id) || []);
+      const gpu = one(quotas?.filter(x => x.project_id === id) || []);
+      const qos = 'unit_' + key.toLowerCase().replaceAll('-', '_');
+      const verified = gpu?.qos === qos && Array.isArray(gpu.members) &&
+        one(gpu.members.filter(m => m?.user_id === userId));
+      if (api || verified) mine.set(key, {api, gpu: verified ? gpu : null});
+    }
+    if (!mine.size) return unavailable;
+    let budgets = [];
+    if ([...mine.values()].some(x => x.api?.has_key === true)) {
+      try { budgets = await this.gr.listBudgets(); } catch { budgets = []; }
+    }
+    return '研究单元 API 额度（美元）与共享 QOS（GPU 卡时，中台同步值）\n\n' +
+      [...mine.keys()].sort().map(key => {
+        const {api, gpu} = mine.get(key);
+        const money = api ? renderUnit(api, units, budgets, legacy) : 'API 额度暂无可靠数据。';
+        return [key, money, formatGpu(gpu)].join('\n');
+      }).join('\n\n');
   }
+}
+
+function formatGpu(q) {
+  const fields = ['granted_hours', 'used_hours', 'left_hours', 'expired_hours'];
+  if (!q || !fields.every(k => /^\d+(?:\.\d+)?$/.test(String(q[k])) && Number.isFinite(Number(q[k])))) {
+    return 'QOS 暂无可核实的卡时数据。';
+  }
+  const [total, used, left, expired] = fields.map(k => Number(q[k]));
+  return 'QOS ' + q.qos + (q.paused === true ? '（已暂停）' : '') +
+    ' · 剩余 ' + left + ' 卡时\n累计发放 ' + total + ' · 已用 ' + used + ' · 已过期 ' + expired;
 }

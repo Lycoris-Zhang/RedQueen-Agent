@@ -134,3 +134,32 @@ test('Legacy binding cannot follow a changed hint and a real zero remains visibl
   assert.match(msg,/当前可用 \$0\.00/);
   assert.match(msg,/P-01-02\n暂时无法核实/);
 });
+
+test('Shared GPU hours are scoped to verified current membership and survive API downtime', async t => {
+  const {send, db, gr} = setup(t);
+  db.cluster_quota = db.unit_api_key.map(u => ({
+    project_id:u.project_id, project_code:u.project_code, members:[{user_id:'a',cluster_user:'SECRET'}],
+    qos:'unit_'+u.project_code.toLowerCase().replaceAll('-','_'), granted_hours:'100',
+    used_hours:'64.5',expired_hours:'10',left_hours:'25.5',paused:false,
+  }));
+  const msg = await send('/查询额度');
+  assert.match(msg,/\$100/);
+  assert.match(msg,/unit_p_01_02 · 剩余 25.5 卡时/);
+  assert.doesNotMatch(msg,/SECRET|unit_p_01_03/);
+  gr.listBudgets = async () => { throw Error('SECRET'); };
+  db.cluster_quota[1].left_hours = '0';
+  assert.match(await send('/查询额度 P-01-02'), /剩余 0 卡时/);
+  db.unit_api_key = [];
+  assert.match(await send('/查询额度 P-01-02'), /unit_p_01_02/);
+  db.project_member[0].left_on = '2026-01-01';
+  assert.doesNotMatch(await send('/查询额度'), /unit_p_01_02/);
+});
+test('Invalid GPU data never becomes a balance or discloses an unrelated QOS', async t => {
+  const {send,db}=setup(t);
+  const row={project_id:'one',project_code:'P-01-01',qos:'unit_p_01_01',members:[{user_id:'a'}],
+    granted_hours:10,used_hours:0,expired_hours:0,left_hours:10};
+  for(const change of [{qos:'SECRET'},{members:[]},{left_hours:null},{project_id:'wrong'}]){
+    db.cluster_quota=[{...row,...change}];
+    assert.doesNotMatch(await send('/查询额度 P-01-01'),/SECRET|剩余 \d+ 卡时/);
+  }
+});
