@@ -24,7 +24,7 @@ function setup(t) {
     project_member: [{project_id:'two',user_id:'a',person_id:'person',linked:true,left_on:null}],
     unit_api_key: ['one','two','three'].map((id,i)=>({
       project_id:id, project_code:'P-01-0'+(i+1), has_key:true, key_id:i===1?null:String(i+1),
-      key_set_at:'day',key_hint:'hint',paused:false,can_get:true,project_name:'SECRET-NAME',
+      key_set_at:'day',key_hint:'hint',paused:false,can_get:true,project_name:i===2?'SECRET-NAME':'Example',
     })),
   };
   const calls = [];
@@ -133,7 +133,7 @@ test('Legacy binding cannot follow a changed hint and a real zero remains visibl
   Object.assign(keys[0],{budget_used_milli_cents:10000000,budget_remaining_milli_cents:0,budget_available_milli_cents:0});
   const msg=await send('/查询额度');
   assert.match(msg,/当前可用 \$0\.00/);
-  assert.match(msg,/P-01-02\n暂时无法核实/);
+  assert.match(msg,/P-01-02「Example」\n成员：暂无可核实名单\n暂时无法核实/);
 });
 
 test('Shared GPU hours are scoped to verified current membership and survive API downtime', async t => {
@@ -178,17 +178,35 @@ test('Quota acknowledgement precedes directory lookup, fast queries stay combine
 test('Slow budgets deliver GPU first and retain GPU if the early reply fails',async t=>{
   const {bot,db,gr}=setup(t);
   db.cluster_quota=[{project_id:'one',project_code:'P-01-01',qos:'unit_p_01_01',
-    members:[{user_id:'a'}],granted_hours:10,used_hours:2,expired_hours:0,left_hours:8}];
+    members:[{user_id:'a',name:'Member'}],granted_hours:10,used_hours:2,expired_hours:0,left_hours:8}];
   const list=gr.listBudgets.bind(gr);
   for(const delivered of [true,false]){
     let release;
     gr.listBudgets=()=>new Promise(resolve=>{release=()=>resolve(list())});
     const result=await bot.memberQuota.query('ou_user','P-01-01',{delayMs:1,partial:async text=>{
       assert.match(text,/剩余 8 卡时/);
+      assert.match(text,/成员：Member/);
       release();
       return delivered;
     }});
     assert.match(result,/\$100/);
     assert.equal(result.includes('剩余 8 卡时'),!delivered);
+    assert.match(result,/成员：Member/);
   }
+});
+
+test('Unit headings identify owners and members without exposing other rosters or account IDs',async t=>{
+  const {send,db}=setup(t);
+  db.cluster_quota=db.unit_api_key.map(u=>({
+    project_id:u.project_id,project_code:u.project_code,project_name:'Example Unit',
+    qos:'unit_'+u.project_code.toLowerCase().replaceAll('-','_'),
+    members:[{user_id:'a',name:'Member',cluster_user:'SECRET'},
+      {user_id:'b',name:u.project_id==='three'?'SECRET':'Lead',owner:true},
+      {user_id:'b',name:'Lead'}],
+  }));
+  const text=await send('/查询额度');
+  assert.match(text,/P-01-02「Example Unit」\n成员：Lead（负责人）、Member\n/);
+  assert.doesNotMatch(text,/SECRET|P-01-03/);
+  db.cluster_quota[1].members.shift();
+  assert.doesNotMatch(await send('/查询额度 P-01-02'),/Lead/);
 });

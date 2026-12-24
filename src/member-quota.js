@@ -105,7 +105,7 @@ export class MemberQuota {
         clearTimeout(timer);
         if (showGpu) {
           sentGpu = await partial('共享 QOS（GPU 卡时，中台同步值）\n\n' +
-            keys.map(key => key + '\n' + formatGpu(mine.get(key).gpu)).join('\n\n') +
+            keys.map(key => unitHeader(key, mine.get(key)) + '\n' + formatGpu(mine.get(key).gpu)).join('\n\n') +
             '\n\nAPI 额度仍在查询，稍后单独回复。');
         }
       }
@@ -115,7 +115,8 @@ export class MemberQuota {
       keys.map(key => {
         const {api, gpu} = mine.get(key);
         const money = api ? renderUnit(api, units, budgets, legacy) : 'API 额度暂无可靠数据。';
-        return (sentGpu ? [key, money] : [key, money, formatGpu(gpu)]).join('\n');
+        const header = unitHeader(key, {api, gpu});
+        return (sentGpu ? [header, money] : [header, money, formatGpu(gpu)]).join('\n');
       }).join('\n\n');
   }
 }
@@ -128,4 +129,22 @@ function formatGpu(q) {
   const [total, used, left, expired] = fields.map(k => Number(q[k]));
   return 'QOS ' + q.qos + (q.paused === true ? '（已暂停）' : '') +
     ' · 剩余 ' + left + ' 卡时\n累计发放 ' + total + ' · 已用 ' + used + ' · 已过期 ' + expired;
+}
+
+// Use only the already authorized unit and its verified portal roster.
+function unitHeader(code, {api, gpu}) {
+  const clean = value => typeof value === 'string'
+    ? value.replace(/[\s<>\u0000-\u001f]+/g, ' ').trim() : '';
+  const title = clean(gpu?.project_name) || clean(api?.project_name);
+  const names = new Map();
+  for (const member of gpu?.members || []) {
+    const name = clean(member?.name);
+    if (!name) continue;
+    const id = member.user_id || name;
+    names.set(id, {name, owner: member.owner === true || names.get(id)?.owner === true});
+  }
+  const members = [...names.values()].sort((a,b) => Number(b.owner) - Number(a.owner))
+    .map(m => m.name + (m.owner ? '（负责人）' : ''));
+  return code + (title ? '「' + title + '」' : '') + '\n成员：' +
+    (members.join('、') || '暂无可核实名单');
 }
