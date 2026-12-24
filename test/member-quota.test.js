@@ -45,7 +45,7 @@ function setup(t) {
   async function send(text,options) {
     const n=feishu.replies.length;
     await bot.onEvent(feishuEvent(text,options));
-    return feishu.replies[n]?.text;
+    return feishu.replies.slice(n).find(x => x.text !== '正在查询额度…')?.text;
   }
   return {send,bot,feishu,team,db,keys,contacts,calls,clain,gr};
 }
@@ -122,8 +122,9 @@ test('Partial roster, duplicate delivery and missing monetary fields do not caus
   const ev=feishuEvent('/查询额度');
   await bot.onEvent(ev);
   await bot.onEvent(ev);
-  assert.equal(feishu.replies.length,1);
-  assert.match(feishu.replies[0].text,/重试/);
+  assert.equal(feishu.replies.length,2);
+  assert.equal(feishu.replies[0].text,'正在查询额度…');
+  assert.match(feishu.replies[1].text,/重试/);
   assert.ok(!calls.includes('budgets'));
 });
 test('Legacy binding cannot follow a changed hint and a real zero remains visible',async t=>{
@@ -161,5 +162,33 @@ test('Invalid GPU data never becomes a balance or discloses an unrelated QOS', a
   for(const change of [{qos:'SECRET'},{members:[]},{left_hours:null},{project_id:'wrong'}]){
     db.cluster_quota=[{...row,...change}];
     assert.doesNotMatch(await send('/查询额度 P-01-01'),/SECRET|剩余 \d+ 卡时/);
+  }
+});
+
+test('Quota acknowledgement precedes directory lookup, fast queries stay combined', async t=>{
+  const {send,feishu}=setup(t);
+  const list=feishu.listChatMembers;
+  feishu.listChatMembers=async id=>{
+    assert.equal(feishu.replies[0].text,'正在查询额度…');
+    return list(id);
+  };
+  assert.match(await send('/查询额度'),/\$100/);
+  assert.equal(feishu.replies.length,2);
+});
+test('Slow budgets deliver GPU first and retain GPU if the early reply fails',async t=>{
+  const {bot,db,gr}=setup(t);
+  db.cluster_quota=[{project_id:'one',project_code:'P-01-01',qos:'unit_p_01_01',
+    members:[{user_id:'a'}],granted_hours:10,used_hours:2,expired_hours:0,left_hours:8}];
+  const list=gr.listBudgets.bind(gr);
+  for(const delivered of [true,false]){
+    let release;
+    gr.listBudgets=()=>new Promise(resolve=>{release=()=>resolve(list())});
+    const result=await bot.memberQuota.query('ou_user','P-01-01',{delayMs:1,partial:async text=>{
+      assert.match(text,/剩余 8 卡时/);
+      release();
+      return delivered;
+    }});
+    assert.match(result,/\$100/);
+    assert.equal(result.includes('剩余 8 卡时'),!delivered);
   }
 });

@@ -334,10 +334,22 @@ export class AgentBot {
         if (command.args.length > 1 || (code && !/^P-\d{2,}-\d{2,}$/.test(code))) {
           return this.#replyText(message, '请发送 /查询额度，或 /查询额度 P-01-01。不要发送 API Key。');
         }
+        let ack;
         try {
-          const reply = await this.memberQuota.query(userOpenId, code);
+          const acknowledge = () => ack ??= this.#replyText(message, '正在查询额度…');
+          // Name-only blocks require a directory check before any response.
+          if (!this.contacts?.list().blocked.length) acknowledge();
+          const reply = await this.memberQuota.query(userOpenId, code, {
+            verified: acknowledge,
+            partial: async text => {
+              await acknowledge();
+              return this.#replyText(message, text);
+            },
+          });
+          await ack;
           if (reply) return this.#replyText(message, reply);
         } catch {
+          await ack;
           this.log.warn('研究单元额度查询失败，未返回金额');
           return this.#replyText(message, '暂时无法核实额度，请稍后重试。无需发送 API Key。');
         }

@@ -51,13 +51,15 @@ export class MemberQuota {
     Object.assign(this, { gr, clain, feishu, contacts, file });
   }
 
-  async query(openId, code = '') {
+  async query(openId, code = '', { verified, partial, delayMs = 2500 } = {}) {
     const { chatId, people, legacy } = JSON.parse(fs.readFileSync(this.file, 'utf8'));
     const userId = Object.hasOwn(people, openId) && people[openId];
     if (!userId || !chatId || Object.values(people).filter(id => id === userId).length !== 1) return unbound;
     // IDs authorize the lookup. Names are only a veto on stale/ambiguous bindings.
-    const [group, directory] = await Promise.all([
+    const [group, directory, projects, memberships] = await Promise.all([
       this.feishu.listChatMembers(chatId), rows(this.clain, 'person_pick'),
+      rows(this.clain, 'project', { owner_id: userId }),
+      rows(this.clain, 'project_member', { user_id: userId }),
     ]);
     const person = one(directory.filter(p => p.user_id === userId));
     const member = one(group.filter(m => m.open_id === openId));
@@ -67,9 +69,8 @@ export class MemberQuota {
 
     // Match on_unit_roster: owner or a currently linked direct unit member.
     // The MCP token's can_get flag belongs to the operator and is never used here.
-    const [projects, memberships, units, quotas] = await Promise.all([
-      rows(this.clain, 'project', { owner_id: userId }),
-      rows(this.clain, 'project_member', { user_id: userId }),
+    verified?.();
+    const [units, quotas] = await Promise.all([
       rows(this.clain, 'unit_api_key').catch(() => null),
       rows(this.clain, 'cluster_quota').catch(() => null),
     ]);
@@ -92,15 +93,29 @@ export class MemberQuota {
       if (api || verified) mine.set(key, {api, gpu: verified ? gpu : null});
     }
     if (!mine.size) return unavailable;
+    const keys = [...mine.keys()].sort();
+    let sentGpu = false;
     let budgets = [];
     if ([...mine.values()].some(x => x.api?.has_key === true)) {
-      try { budgets = await this.gr.listBudgets(); } catch { budgets = []; }
+      const pending = Promise.resolve().then(() => this.gr.listBudgets()).catch(() => []);
+      if (partial && keys.some(key => mine.get(key).gpu)) {
+        let timer;
+        const slow = new Promise(resolve => { timer = setTimeout(() => resolve(true), delayMs); });
+        const showGpu = await Promise.race([pending.then(() => false), slow]);
+        clearTimeout(timer);
+        if (showGpu) {
+          sentGpu = await partial('共享 QOS（GPU 卡时，中台同步值）\n\n' +
+            keys.map(key => key + '\n' + formatGpu(mine.get(key).gpu)).join('\n\n') +
+            '\n\nAPI 额度仍在查询，稍后单独回复。');
+        }
+      }
+      budgets = await pending;
     }
-    return '研究单元 API 额度（美元）与共享 QOS（GPU 卡时，中台同步值）\n\n' +
-      [...mine.keys()].sort().map(key => {
+    return (sentGpu ? '研究单元 API 额度（美元）\n\n' : '研究单元 API 额度（美元）与共享 QOS（GPU 卡时，中台同步值）\n\n') +
+      keys.map(key => {
         const {api, gpu} = mine.get(key);
         const money = api ? renderUnit(api, units, budgets, legacy) : 'API 额度暂无可靠数据。';
-        return [key, money, formatGpu(gpu)].join('\n');
+        return (sentGpu ? [key, money] : [key, money, formatGpu(gpu)]).join('\n');
       }).join('\n\n');
   }
 }
