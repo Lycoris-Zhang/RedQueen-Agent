@@ -1,4 +1,4 @@
-import {loadGuide,deliverGuide,verifyMember} from '../src/account-guide.js';
+import {verifyMember} from '../src/account-guide.js';
 import {welcomeText} from '../src/account-welcome-text.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +30,7 @@ async function deliver(file,info,noticeOnly=false) {
  const {hit}=await f.findMemberByName(userName);
  if(!hit?.open_id||hit.name!==userName||(info.expected && info.expected!==hit.open_id))throw Error('recipient');
  const dir=path.join(RUNTIME_ROOT,'data');
- const guide=noticeOnly?null:loadGuide(dir);
+ const guide=noticeOnly?null:decrypt(path.join(dir,'cluster-login.dpapi'));
  const sentText=file+'.text';
  const target=uuid(hit.open_id);
  const prior=fs.existsSync(sentText)?JSON.parse(fs.readFileSync(sentText,'utf8')):null;
@@ -41,19 +41,10 @@ async function deliver(file,info,noticeOnly=false) {
  }
  const text=welcomeText(info,noticeOnly,guide);
  if(dry){ console.log('Recipient and encrypted message verified');return; }
- let attachmentFailed=false;
- if(guide){
-   try{await deliverGuide(f,guide,hit.open_id,uuid('guide/'+info.id),file+'.guide');}
-   catch{attachmentFailed=true;}
- }
- if(prior){
-   if(attachmentFailed)throw Error('guide');
-   return prior.message;
- }
+ if(prior)return prior.message;
  const result=await f.sendMessage('open_id',hit.open_id,{msgType:'text',content:{text},remember:false,uuid:uuid('account/'+info.id+'/'+noticeOnly)});
  if(!result.message_id)throw Error('no receipt');
  fs.writeFileSync(sentText,JSON.stringify({target,message:result.message_id}),{flag:'wx'});
- if(attachmentFailed)throw Error('guide');
  return result.message_id;
 }
 const marker=path.join(RUNTIME_ROOT,'data','account-scheduled.json');
@@ -72,7 +63,7 @@ async function processOne(file,info,noticeOnly=false){
 async function warn(file) {
  if(dry)throw Error('preflight failed');
  if(!fs.existsSync(file+'.alert')){
-   await f.sendMessage('open_id',config.ownerOpenId,{msgType:'text',content:{text:fs.existsSync(file+'.text')?'开户说明已私发，连接集群.pdf 尚未送达。请检查飞书文件上传权限 im:resource:upload，红皇后将自动重试附件。':'集群账号通知未能投递，请核对中台实名绑定、开户审批及飞书成员。红皇后将自动重试。'},remember:false,uuid:uuid(file)});
+   await f.sendMessage('open_id',config.ownerOpenId,{msgType:'text',content:{text:'集群账号通知未能投递，请核对中台实名绑定、开户审批及飞书成员。红皇后将自动重试。'},remember:false,uuid:uuid(file)});
    fs.writeFileSync(file+'.alert',new Date().toISOString());
  }
 }
