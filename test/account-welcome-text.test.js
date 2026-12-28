@@ -4,9 +4,9 @@ import {welcomeText} from '../src/account-welcome-text.js';
 const info={username:'sample',userName:'Example',password:'temporary-example'};
 test('First login instructions separate SSH passphrase from the temporary password',()=>{
  for(const uid of [null,1234]){
-  const msg=welcomeText({...info,uid});
+  const msg=welcomeText({...info,uid},false,{gateway:'192.0.2.1:8443',host:'192.0.2.2'});
   assert.equal(msg.split(info.password).length,2);
-  for(const part of ['Enter passphrase for key','Current password','New password','Retype new password','passwd','cd /remote_dir/home/sample','mkdir -p projects'])assert.ok(msg.includes(part));
+  for(const part of ['通用 VPN','https://192.0.2.1:8443','sample@192.0.2.2','Enter passphrase for key','Current password','New password','Retype new password','passwd','cd /remote_dir/home/sample','mkdir -p projects'])assert.ok(msg.includes(part));
  }
 });
 test('Pending notices never disclose credentials or imply provisioning is complete',()=>{
